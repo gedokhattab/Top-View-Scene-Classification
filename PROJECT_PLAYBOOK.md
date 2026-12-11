@@ -15,8 +15,8 @@
   - **FORBIDDEN:** `tf.keras.applications.*`, `torchvision.models.*`, `timm`, or any pretrained / ready-made backbone weights or factories.
 - **Compute Strategy:**
   - **Local PC:** Code writing, CSV/shape checks, and 1-batch CPU smoke tests (TF `2.22.0`, CPU-only locally).
-  - **Training & Inference:** **Kaggle Notebooks** (NVIDIA T4 / P100 GPU, 16 GB VRAM, ~30 hrs/week **per Kaggle account**). Because we have 6 people, **each model owner trains their own model on their own Kaggle account in parallel**.
-  - Enable `mixed_float16` on T4/P100 GPUs for ~2× speedup (always keep the final `Dense(11)` classification output/logits in `float32`!).
+  - **Training & Inference:** Run on any **GPU environment** each member prefers (e.g., Google Colab, Kaggle Notebooks, cloud GPU, or a teammate's local NVIDIA GPU — **Member 1 is not using Kaggle for training**). Because we have 6 people, **each model owner trains their own model on their own GPU environment in parallel**.
+  - Enable `mixed_float16` on GPUs that support it for ~2× speedup (always keep the final `Dense(11)` classification output/logits in `float32`!).
 
 ---
 
@@ -141,7 +141,7 @@ For every trained model `<name>`:
 
 | Member | Role | Primary Ownership | Model / Output Key |
 | :-: | :--- | :--- | :--- |
-| **1** | **Pipeline & Training Lead** | `src/dataset.py`, `src/train.py`, Kaggle GPU template | Shared infra (+ optional 5th model) |
+| **1** | **Pipeline & Training Lead** | `src/dataset.py`, `src/train.py`, GPU runner template | Shared infra (+ optional 5th model) |
 | **2** | **Model 1 — `CustomVGG` & Baseline** | `build_vgg` in `src/models.py` + first `submission.csv` | `vgg` |
 | **3** | **Model 2 — `CustomResNet`** | `build_resnet` in `src/models.py` | `resnet` |
 | **4** | **Model 3 — `CustomMultiScaleSE`** | `build_multiscale_se` in `src/models.py` | `multiscale_se` |
@@ -150,12 +150,12 @@ For every trained model `<name>`:
 
 ### Execution Phases
 1. **Phase 1 — Sync (Day 1):**
-   - Member 1 builds `src/dataset.py` + `src/train.py` and validates Kaggle GPU setup.
+   - Member 1 builds `src/dataset.py` + `src/train.py` (environment-agnostic: works locally, on Colab, Kaggle, or any GPU machine).
    - Members 2–5 write their model code in `src/models.py` against the Section 4A contract (can run 1-batch CPU forward-pass checks locally!).
    - Member 6 builds `src/analysis.py` + `src/ensemble.py` and tests them on synthetic dummy `(11476, 11)` / `(1100, 11)` arrays.
 2. **Phase 2 — Parallel 5-Fold Training:**
-   - Member 2 runs Fold 0 smoke test first, verifies end-to-end training and generates the **first valid `submission.csv`** on Kaggle to prove the submission pipeline works.
-   - Members 2, 3, 4, and 5 train all 5 folds in parallel on their own Kaggle accounts and upload their `oof_preds/<name>.npy`, `test_preds/<name>.npy`, and `weights/`.
+   - Member 2 runs Fold 0 smoke test first, verifies end-to-end training and generates the **first valid `submission.csv`** to prove the submission pipeline works.
+   - Members 2, 3, 4, and 5 train all 5 folds in parallel on their own GPU environments (Colab/Kaggle/local GPU) and share their `oof_preds/<name>.npy`, `test_preds/<name>.npy`, and `weights/`.
 3. **Phase 3 — Error Analysis & Iteration:**
    - Member 6 runs `src/analysis.py` on all 4 OOF arrays (per-model accuracy, confusion matrices, model correlation matrix, top confused pairs).
    - Team applies targeted improvements (e.g., enabling Mixup/CutMix, adjusting dropout/weight decay, tuning color jitter, or Member 1 training a 5th model like `hybrid_vit` / `convnext`).
@@ -173,7 +173,7 @@ Each member should share this entire `PROJECT_PLAYBOOK.md` with their AI agent a
 
 ### Member 1 — Data Pipeline & Training Infrastructure Lead
 
-- **Owns:** `src/dataset.py`, `src/train.py`, optional Kaggle runner notebook template.
+- **Owns:** `src/dataset.py`, `src/train.py`, optional GPU runner notebook template.
 - **Does NOT edit:** Other members' model definitions (only expose `MODEL_REGISTRY` import).
 
 **Copy-Paste Prompt for Member 1's AI Agent:**
@@ -202,12 +202,12 @@ Build two clean, modular, production-ready Python files that follow every contra
    - Use `AdamW` + warmup + `CosineDecay` LR schedule + `CategoricalCrossentropy(label_smoothing=...)`.
    - Save best weights per fold to `<out-dir>/weights/<model>_fold<k>.weights.h5` (monitor `val_accuracy`), log epoch metrics to CSV (`<out-dir>/logs/<model>_fold<k>.csv`), and use `EarlyStopping(patience=12, restore_best_weights=True)`.
    - Support **resume-by-fold** and safe partial runs: save per-fold OOF predictions & test predictions or merge cleanly into `<out-dir>/oof_preds/<model>.npy` (`(11476, 11)`, exact `folds.csv` row order) and `<out-dir>/test_preds/<model>.npy` (`(1100, 11)`, exact `test.csv` row order, float32).
-   - Also support a `--smoke-test` flag that runs 1 batch forward/backward on CPU with dummy data or 2 real batches to verify shapes/dtypes/saving before uploading to Kaggle.
+   - Also support a `--smoke-test` flag that runs 1 batch forward/backward on CPU with dummy data or 2 real batches to verify shapes/dtypes/saving before running on a GPU.
    - Print final per-fold accuracy and overall OOF accuracy after completing folds.
 
 Constraints:
 - TensorFlow / Keras only (`tf.keras.layers`), no pretrained models.
-- Works both locally (Windows, `Data/`, CPU) and on Kaggle (Linux, `/kaggle/input/fcis-2026-nn-top-view-scene-classification`, GPU T4/P100).
+- Environment-agnostic: works locally (Windows, `Data/`, CPU) and on any GPU environment (Linux/Windows, Colab, Kaggle, or local NVIDIA GPU) via `--data-dir`. Do NOT hardcode Kaggle paths.
 - Finish with a quick verification script/command proving dataset shapes, augmentation ranges `[0, 1]`, and `train.py --smoke-test`.
 ```
 
