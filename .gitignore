@@ -1,0 +1,25 @@
+# Environments & cache
+.venv/
+__pycache__/
+*.pyc
+.ipynb_checkpoints/
+.vscode/
+
+# Raw dataset (download from Kaggle)
+Data/
+data/
+test/
+labels.csv
+test.csv
+sample_submission.csv
+
+# Large model weights (keep on Kaggle / Drive)
+outputs/weights/
+*.h5
+*.keras
+*.pt
+*.pth
+
+# OS files
+Thumbs.db
+.DS_Store
