@@ -49,9 +49,35 @@ def _build_smoke_cnn(
     return tf.keras.Model(inputs=inputs, outputs=outputs, name="smoke_cnn")
 
 
-# Members 2-5 add their builders to MODEL_REGISTRY:
+def build_vgg(
+    input_shape: Tuple[int, int, int] = (256, 256, 3),
+    num_classes: int = 11,
+    dropout_rate: float = 0.35,
+) -> tf.keras.Model:
+    """Build the team's five-stage VGG baseline with randomly initialized weights."""
+    inputs = layers.Input(shape=input_shape, name="image")
+    x = inputs
+    for stage, filters in enumerate((32, 64, 128, 256, 512), start=1):
+        for index in (1, 2):
+            prefix = f"block{stage}_conv{index}"
+            x = layers.Conv2D(filters, 3, padding="same", use_bias=False, name=prefix)(x)
+            x = layers.BatchNormalization(name=f"{prefix}_bn")(x)
+            x = layers.ReLU(name=f"{prefix}_relu")(x)
+        x = layers.MaxPool2D(2, name=f"block{stage}_pool")(x)
+
+    x = layers.GlobalAveragePooling2D()(x)
+    x = layers.Dropout(dropout_rate)(x)
+    x = layers.Dense(256, use_bias=False)(x)
+    x = layers.BatchNormalization()(x)
+    x = layers.ReLU()(x)
+    x = layers.Dropout(dropout_rate)(x)
+    outputs = layers.Dense(num_classes, activation="softmax", dtype="float32", name="probs")(x)
+    return tf.keras.Model(inputs, outputs, name="CustomVGG")
+
+
 MODEL_REGISTRY: Dict[str, ModelBuilder] = {
     "smoke": _build_smoke_cnn,
+    "vgg": build_vgg,
 }
 
 
