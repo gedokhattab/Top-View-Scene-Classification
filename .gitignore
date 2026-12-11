@@ -13,8 +13,10 @@ labels.csv
 test.csv
 sample_submission.csv
 
-# Large model weights (keep on Kaggle / Drive)
+# Large model weights & temporary training caches (keep on Kaggle / Drive)
 outputs/weights/
+outputs/.fold_cache/
+outputs/_smoke_test/
 *.h5
 *.keras
 *.pt
