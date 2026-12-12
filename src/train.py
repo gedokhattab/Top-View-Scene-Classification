@@ -15,6 +15,7 @@ Adheres strictly to Section 4 of PROJECT_PLAYBOOK.md:
 from __future__ import annotations
 
 import argparse
+import inspect
 import math
 import os
 import random
@@ -71,6 +72,32 @@ def configure_precision(use_mixed_precision: bool) -> str:
     return "float32"
 
 
+class _WarmupCosine(tf.keras.optimizers.schedules.LearningRateSchedule):
+    """Equivalent to CosineDecay with warmup on older native Windows TF."""
+
+    def __init__(self, lr, warmup_steps, decay_steps, alpha):
+        super().__init__()
+        self.lr = lr
+        self.warmup_steps = warmup_steps
+        self.decay_steps = decay_steps
+        self.alpha = alpha
+        self.decay = tf.keras.optimizers.schedules.CosineDecay(
+            lr, decay_steps, alpha=alpha
+        )
+
+    def __call__(self, step):
+        step = tf.cast(step, tf.float32)
+        ramp = self.lr * (0.01 + 0.99 * step / self.warmup_steps)
+        return tf.where(
+            step < self.warmup_steps, ramp,
+            self.decay(tf.maximum(step - self.warmup_steps, 0.0)),
+        )
+
+    def get_config(self):
+        return dict(lr=self.lr, warmup_steps=self.warmup_steps,
+                    decay_steps=self.decay_steps, alpha=self.alpha)
+
+
 def build_optimizer_and_loss(
     lr: float,
     weight_decay: float,
@@ -84,7 +111,10 @@ def build_optimizer_and_loss(
     total_steps = max(1, steps_per_epoch * epochs)
     warmup_steps = max(0, min(total_steps - 1, steps_per_epoch * warmup_epochs))
 
-    if warmup_steps > 0:
+    cosine = tf.keras.optimizers.schedules.CosineDecay
+    if warmup_steps and "warmup_steps" not in inspect.signature(cosine).parameters:
+        schedule = _WarmupCosine(lr, warmup_steps, total_steps - warmup_steps, min_lr_ratio)
+    elif warmup_steps > 0:
         schedule = tf.keras.optimizers.schedules.CosineDecay(
             initial_learning_rate=lr * 1e-2,
             decay_steps=max(1, total_steps - warmup_steps),
@@ -99,10 +129,13 @@ def build_optimizer_and_loss(
             alpha=min_lr_ratio,
         )
 
-    optimizer = tf.keras.optimizers.AdamW(
-        learning_rate=schedule,
-        weight_decay=weight_decay,
-    )
+    if hasattr(tf.keras.optimizers, "AdamW"):
+        optimizer = tf.keras.optimizers.AdamW(learning_rate=schedule, weight_decay=weight_decay)
+    else:
+        # TF 2.10 XLA cannot trace mixed-precision AutoCastVariable instances.
+        optimizer = tf.keras.optimizers.experimental.AdamW(
+            learning_rate=schedule, weight_decay=weight_decay, jit_compile=False
+        )
     loss_fn = tf.keras.losses.CategoricalCrossentropy(
         from_logits=False,
         label_smoothing=label_smoothing,
@@ -455,6 +488,10 @@ def parse_args() -> argparse.Namespace:
         help="Skip training folds whose weights and cached fold predictions already exist.",
     )
     parser.add_argument(
+        "--resume-epochs", action="store_true",
+        help="Keep full epoch checkpoints for local VGG training with --resume.",
+    )
+    parser.add_argument(
         "--smoke-test",
         action="store_true",
         help="Run a fast 2-batch end-to-end pipeline verification without overwriting real outputs.",
@@ -464,6 +501,8 @@ def parse_args() -> argparse.Namespace:
 
 def main() -> None:
     args = parse_args()
+    if args.resume_epochs and (not args.resume or args.model.lower() != "vgg"):
+        raise ValueError("--resume-epochs requires --model vgg --resume")
 
     if args.smoke_test:
         run_smoke_test(args)
@@ -512,6 +551,9 @@ def main() -> None:
             and os.path.isfile(val_cache)
             and os.path.isfile(test_cache)
         ):
+            if args.resume_epochs and fold == args.folds[-1]:
+                # A shutdown can occur between saving the last fold and merging.
+                merge_and_save_predictions(model_key, folds_df, len(test_df), args.out_dir)
             print(f"\n[Fold {fold}] Found existing weights & cached predictions (--resume). Skipping.")
             continue
 
@@ -583,14 +625,31 @@ def main() -> None:
             tf.keras.callbacks.CSVLogger(log_path),
         ]
 
-        model.fit(
-            train_ds,
-            validation_data=val_ds,
-            epochs=args.epochs,
-            callbacks=callbacks,
-            shuffle=False,
-            verbose=1,
-        )
+        initial_epoch = 0
+        stopped = False
+        if args.resume_epochs:
+            import hashlib
+            from vgg_resume import EpochRecovery
+
+            config = {k: v for k, v in vars(args).items() if k not in
+                      {"folds", "data_dir", "out_dir", "folds_csv", "no_cache"}}
+            with open(args.folds_csv, "rb") as f:
+                config.update(fold=fold, policy=policy, splits=hashlib.sha256(f.read()).hexdigest())
+            recovery = EpochRecovery(model, ckpt_path, log_path, steps_per_epoch,
+                                     args.patience, config)
+            callbacks = [recovery]
+            initial_epoch = recovery.initial_epoch
+            stopped = recovery.wait > 0 and recovery.wait >= args.patience
+        if initial_epoch < args.epochs and not stopped:
+            model.fit(
+                train_ds,
+                validation_data=val_ds,
+                initial_epoch=initial_epoch,
+                epochs=args.epochs,
+                callbacks=callbacks,
+                shuffle=False,
+                verbose=1,
+            )
 
         # Ensure exact best checkpoint weights are loaded before inference
         if os.path.isfile(ckpt_path):
@@ -604,8 +663,10 @@ def main() -> None:
         fold_acc = float((val_preds.argmax(axis=1) == val_df["label_idx"].to_numpy()).mean())
         print(f"[Fold {fold}] Best Val Accuracy: {fold_acc * 100:.2f}%")
 
-        np.save(val_cache, val_preds)
-        np.save(test_cache, test_preds)
+        for path, predictions in ((val_cache, val_preds), (test_cache, test_preds)):
+            temp_path = path + ".partial.npy"
+            np.save(temp_path, predictions)
+            os.replace(temp_path, path)
 
         if args.save_tta in (4, 8):
             print(f"[Fold {fold}] Computing {args.save_tta}x Dihedral TTA predictions...")

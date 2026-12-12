@@ -5,6 +5,22 @@ __pycache__/
 .ipynb_checkpoints/
 .vscode/
 
+# Local Windows launcher depends on the private .venv/gpu310 environment
+/Resume_VGG.cmd
+
+# Local credentials
+.env
+.env.*
+!.env.example
+kaggle.json
+
+# Console output and incomplete writes. Keep per-fold CSV metrics and
+# the team's OOF/test predictions available for the final handoff.
+/outputs/*.log
+/outputs/*.err
+/outputs/**/*.partial.npy
+/outputs/**/*.partial
+
 # Raw dataset (download from Kaggle)
 Data/
 data/
@@ -13,7 +29,8 @@ labels.csv
 test.csv
 sample_submission.csv
 
-# Large model weights & temporary training caches (keep on Kaggle / Drive)
+# Exclude changing checkpoints and training caches from routine commits.
+# Share only the final best weights for each fold when training is complete.
 outputs/weights/
 outputs/.fold_cache/
 outputs/_smoke_test/
