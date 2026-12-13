@@ -75,11 +75,112 @@ def build_vgg(
     return tf.keras.Model(inputs, outputs, name="CustomVGG")
 
 
+#3id
+def residual_block(x, filters, stride=1):
+    shortcut = x
+
+    # Main Path
+    x = layers.Conv2D(
+        filters, 3, strides=stride,
+        padding="same", use_bias=False,
+        kernel_initializer="he_normal"
+    )(x)
+
+    x = layers.BatchNormalization()(x)
+    x = layers.ReLU()(x)
+
+    x = layers.Conv2D(
+        filters, 3,
+        padding="same", use_bias=False,
+        kernel_initializer="he_normal"
+    )(x)
+
+    x = layers.BatchNormalization()(x)
+
+    # Shortcut Path
+    if stride != 1 or shortcut.shape[-1] != filters:
+        shortcut = layers.Conv2D(
+            filters, 1, strides=stride,
+            padding="same", use_bias=False,
+            kernel_initializer="he_normal"
+        )(shortcut)
+
+        shortcut = layers.BatchNormalization()(shortcut)
+
+    # Merge Both Paths
+    x = layers.Add()([x, shortcut])
+    x = layers.ReLU()(x)
+
+    return x
+
+
+def build_resnet(
+        
+    input_shape: Tuple[int, int, int] = (256, 256, 3),
+    num_classes: int = 11,
+    dropout_rate: float = 0.3,
+) -> tf.keras.Model:
+
+    inputs = layers.Input(shape=input_shape, name="image")
+
+     # Stem
+    x = layers.Conv2D(
+        64, 3, strides=2,
+        padding="same", use_bias=False,
+        kernel_initializer="he_normal"
+    )(inputs)
+
+    x = layers.BatchNormalization()(x)
+    x = layers.ReLU()(x)
+
+    x = layers.Conv2D(
+        64, 3,
+        padding="same", use_bias=False,
+        kernel_initializer="he_normal"
+    )(x)
+
+    x = layers.BatchNormalization()(x)
+    x = layers.ReLU()(x)
+
+    x = layers.MaxPool2D(
+        3, strides=2, padding="same"
+    )(x)
+
+    # Stage 1
+    x = residual_block(x, 64, stride=1)
+    x = residual_block(x, 64, stride=1)
+
+    # Stage 2
+    x = residual_block(x, 128, stride=2)
+    x = residual_block(x, 128, stride=1)
+
+    # Stage 3
+    x = residual_block(x, 256, stride=2)
+    x = residual_block(x, 256, stride=1)
+
+    # Stage 4
+    x = residual_block(x, 512, stride=2)
+    x = residual_block(x, 512, stride=1)
+
+    # Classification Head
+    x = layers.GlobalAveragePooling2D()(x)
+    x = layers.Dropout(dropout_rate)(x)
+
+    outputs = layers.Dense(
+        num_classes,
+        activation="softmax",
+        dtype="float32",
+        name="probs"
+    )(x)
+
+    return tf.keras.Model(inputs, outputs, name="CustomResNet")
+
+
 MODEL_REGISTRY: Dict[str, ModelBuilder] = {
     "smoke": _build_smoke_cnn,
     "vgg": build_vgg,
+    "resnet": build_resnet,
 }
-
 
 def get_model(
     name: str,
@@ -101,3 +202,6 @@ def get_model(
         num_classes=num_classes,
         dropout_rate=dropout_rate,
     )
+    
+  # 3id
+
