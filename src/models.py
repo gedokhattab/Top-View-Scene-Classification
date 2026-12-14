@@ -22,8 +22,10 @@ from tensorflow.keras import layers
 
 if __package__:
     from .convnext import build_convnext
+    from .hybrid_vit import build_hybrid_vit
 else:
     from convnext import build_convnext
+    from hybrid_vit import build_hybrid_vit
 
 ModelBuilder = Callable[[Tuple[int, int, int], int, float], tf.keras.Model]
 
@@ -186,6 +188,7 @@ MODEL_REGISTRY: Dict[str, ModelBuilder] = {
     "vgg": build_vgg,
     "resnet": build_resnet,
     "convnext": build_convnext,
+    "hybrid_vit": build_hybrid_vit,
 }
 
 def get_model(

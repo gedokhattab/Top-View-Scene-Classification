@@ -22,6 +22,8 @@ kaggle.json
 /outputs/**/*.partial
 /ConvNeXt_5_Fold_Results*/
 /ConvNeXt_5_Fold_Results*.zip
+/HybridViT_5_Fold_Results*/
+/HybridViT_5_Fold_Results*.zip
 
 # Raw dataset (download from Kaggle)
 Data/
