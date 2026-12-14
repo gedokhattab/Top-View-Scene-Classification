@@ -20,6 +20,8 @@ kaggle.json
 /outputs/*.err
 /outputs/**/*.partial.npy
 /outputs/**/*.partial
+/ConvNeXt_5_Fold_Results*/
+/ConvNeXt_5_Fold_Results*.zip
 
 # Raw dataset (download from Kaggle)
 Data/

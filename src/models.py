@@ -20,6 +20,11 @@ from typing import Callable, Dict, Tuple
 import tensorflow as tf
 from tensorflow.keras import layers
 
+if __package__:
+    from .convnext import build_convnext
+else:
+    from convnext import build_convnext
+
 ModelBuilder = Callable[[Tuple[int, int, int], int, float], tf.keras.Model]
 
 
@@ -180,6 +185,7 @@ MODEL_REGISTRY: Dict[str, ModelBuilder] = {
     "smoke": _build_smoke_cnn,
     "vgg": build_vgg,
     "resnet": build_resnet,
+    "convnext": build_convnext,
 }
 
 def get_model(

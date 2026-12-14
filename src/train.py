@@ -215,6 +215,7 @@ def merge_and_save_predictions(
     num_test: int,
     out_dir: str,
     suffix: str = "",
+    require_all_folds: bool = False,
 ) -> None:
     """Merge all available per-fold cached predictions into unified OOF and test `.npy` files."""
     oof_dir = os.path.join(out_dir, "oof_preds")
@@ -243,12 +244,16 @@ def merge_and_save_predictions(
                 test_fold_arrays.append(test_preds)
                 completed_folds.append(f)
 
+    if require_all_folds and completed_folds != list(range(5)):
+        raise ValueError(f"Expected predictions for all five folds, found {completed_folds}.")
     if not completed_folds:
         return
 
     # Average test probabilities across all completed folds so far
     avg_test = np.mean(np.stack(test_fold_arrays, axis=0), axis=0).astype(np.float32)
     validate_probs_array(avg_test, (num_test, NUM_CLASSES), f"test_preds/{tag}.npy")
+    if len(completed_folds) == 5:
+        validate_probs_array(oof_array, (len(folds_df), NUM_CLASSES), f"oof_preds/{tag}.npy")
 
     oof_path = os.path.join(oof_dir, f"{tag}.npy")
     test_path = os.path.join(test_dir, f"{tag}.npy")
@@ -265,7 +270,6 @@ def merge_and_save_predictions(
         print(f"  Fold {f} Val Accuracy: {acc * 100:.2f}%")
 
     if len(completed_folds) == 5:
-        validate_probs_array(oof_array, (len(folds_df), NUM_CLASSES), f"oof_preds/{tag}.npy")
         overall_acc = float((oof_array.argmax(axis=1) == y_true_all).mean())
         print(
             f"  5-Fold Mean ± Std:  {np.mean(fold_accs) * 100:.2f}% ± {np.std(fold_accs) * 100:.2f}%"
@@ -437,6 +441,10 @@ def parse_args() -> argparse.Namespace:
         help="Output root for weights/, logs/, oof_preds/, and test_preds/.",
     )
     parser.add_argument("--epochs", type=int, default=50)
+    parser.add_argument("--verbose", type=int, choices=(0, 1, 2), default=1,
+                        help="Keras training output: silent, batch progress, or epoch summaries.")
+    parser.add_argument("--final-only", action="store_true",
+                        help="Run all five folds and export combined predictions after they finish.")
     parser.add_argument("--warmup-epochs", type=int, default=3)
     parser.add_argument("--batch-size", type=int, default=32)
     parser.add_argument("--lr", type=float, default=1e-3)
@@ -508,6 +516,9 @@ def main() -> None:
         run_smoke_test(args)
         return
 
+    if args.final_only and args.folds != list(range(5)):
+        raise ValueError("--final-only requires folds 0 1 2 3 4 in order.")
+
     for f in args.folds:
         if f not in (0, 1, 2, 3, 4):
             raise ValueError(f"Invalid fold index {f}; expected values in 0..4.")
@@ -551,7 +562,7 @@ def main() -> None:
             and os.path.isfile(val_cache)
             and os.path.isfile(test_cache)
         ):
-            if args.resume_epochs and fold == args.folds[-1]:
+            if args.resume_epochs and not args.final_only and fold == args.folds[-1]:
                 # A shutdown can occur between saving the last fold and merging.
                 merge_and_save_predictions(model_key, folds_df, len(test_df), args.out_dir)
             print(f"\n[Fold {fold}] Found existing weights & cached predictions (--resume). Skipping.")
@@ -613,14 +624,14 @@ def main() -> None:
                 mode="max",
                 save_best_only=True,
                 save_weights_only=True,
-                verbose=1,
+                verbose=int(args.verbose == 1),
             ),
             tf.keras.callbacks.EarlyStopping(
                 monitor="val_accuracy",
                 mode="max",
                 patience=args.patience,
                 restore_best_weights=True,
-                verbose=1,
+                verbose=int(args.verbose > 0),
             ),
             tf.keras.callbacks.CSVLogger(log_path),
         ]
@@ -632,7 +643,7 @@ def main() -> None:
             from vgg_resume import EpochRecovery
 
             config = {k: v for k, v in vars(args).items() if k not in
-                      {"folds", "data_dir", "out_dir", "folds_csv", "no_cache"}}
+                      {"folds", "data_dir", "out_dir", "folds_csv", "no_cache", "verbose", "final_only"}}
             with open(args.folds_csv, "rb") as f:
                 config.update(fold=fold, policy=policy, splits=hashlib.sha256(f.read()).hexdigest())
             recovery = EpochRecovery(model, ckpt_path, log_path, steps_per_epoch,
@@ -648,7 +659,7 @@ def main() -> None:
                 epochs=args.epochs,
                 callbacks=callbacks,
                 shuffle=False,
-                verbose=1,
+                verbose=args.verbose,
             )
 
         # Ensure exact best checkpoint weights are loaded before inference
@@ -690,21 +701,16 @@ def main() -> None:
                 test_tta,
             )
 
-        # Update merged OOF & test .npy files after each fold so partial runs stay safe
-        merge_and_save_predictions(
-            model_key=model_key,
-            folds_df=folds_df,
-            num_test=len(test_df),
-            out_dir=args.out_dir,
-            suffix="",
-        )
+        if not args.final_only:
+            merge_and_save_predictions(model_key, folds_df, len(test_df), args.out_dir)
+            if args.save_tta in (4, 8):
+                merge_and_save_predictions(model_key, folds_df, len(test_df), args.out_dir, suffix="_tta")
+
+    if args.final_only:
+        merge_and_save_predictions(model_key, folds_df, len(test_df), args.out_dir, require_all_folds=True)
         if args.save_tta in (4, 8):
             merge_and_save_predictions(
-                model_key=model_key,
-                folds_df=folds_df,
-                num_test=len(test_df),
-                out_dir=args.out_dir,
-                suffix="_tta",
+                model_key, folds_df, len(test_df), args.out_dir, suffix="_tta", require_all_folds=True,
             )
 
 
