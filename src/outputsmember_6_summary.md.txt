@@ -1,0 +1,63 @@
+# Member 6 Report — Error Analysis, Ensembling & Submission Audit
+
+## Scope & Ownership
+- Role: Member 6 (Error Analysis, Dihedral TTA, Ensembling & Final Submission Lead)
+- Deliverables added: `src/analysis.py`, `src/ensemble.py`
+- Outputs generated/audited: `outputs/plots/`, `outputs/worst_errors.csv`, `outputs/submission.csv`
+- Constraint respected: `outputs/folds.csv` was not modified.
+
+## Dataset & Contract Summary
+- Task: 11-class top-view / overhead scene classification (from-scratch `tf.keras.layers`, no pretrained backbones).
+- Train / OOF size: 11,476 images (Stratified 5-Fold CV).
+- Test size: 1,100 images.
+- Classes (alphabetical, 0..10): `baseball_field`, `beach`, `dense_residential`, `farmland`, `forest`, `harbor`, `medium_residential`, `parking_lot`, `river`, `sparse_residential`, `storage_tanks`.
+
+## Real OOF Results (3 Models Evaluated: `vgg`, `resnet`, `convnext`)
+- Best single model: `vgg` — OOF Accuracy: `0.97944`
+- Equal-weight ensemble (3 models): OOF Accuracy: `0.98109` (`+0.00166` vs best single)
+- Pairwise prediction disagreement rate:
+  - `vgg` vs `resnet`: `0.0175`
+  - `vgg` vs `convnext`: `0.0789`
+  - `resnet` vs `convnext`: `0.0799`
+- Pairwise error correlation:
+  - `vgg` vs `resnet`: `0.5848`
+  - `vgg` vs `convnext`: `0.2664`
+  - `resnet` vs `convnext`: `0.2571`
+
+### Per-Class Metrics (from real OOF run)
+| Idx | Class | Recall/Acc | Precision | F1 | Support |
+| :-: | :--- | :---: | :---: | :---: | :---: |
+| 0 | `baseball_field` | 0.9478 | 0.9325 | 0.9401 | 919 |
+| 1 | `beach` | 0.9691 | 0.9629 | 0.9660 | 1099 |
+| 2 | `dense_residential` | 0.8927 | 0.8984 | 0.8955 | 1109 |
+| 3 | `farmland` | 0.8869 | 0.8961 | 0.8915 | 1070 |
+| 4 | `forest` | 0.9621 | 0.9601 | 0.9611 | 950 |
+| 5 | `harbor` | 0.9685 | 0.9397 | 0.9539 | 1079 |
+| 6 | `medium_residential` | 0.8596 | 0.8596 | 0.8596 | 990 |
+| 7 | `parking_lot` | 0.9587 | 0.9552 | 0.9570 | 1090 |
+| 8 | `river` | 0.8414 | 0.8921 | 0.8660 | 1110 |
+| 9 | `sparse_residential` | 0.9310 | 0.9092 | 0.9200 | 1000 |
+| 10 | `storage_tanks` | 0.9038 | 0.9072 | 0.9055 | 1060 |
+
+### Top Confused Pairs (Equal-Weight Ensemble)
+1. `medium_residential -> dense_residential`: 46 errors
+2. `dense_residential -> medium_residential`: 43 errors
+3. `sparse_residential -> medium_residential`: 23 errors
+4. `river -> farmland`: 13 errors
+5. `medium_residential -> sparse_residential`: 11 errors
+6. `forest -> sparse_residential`: 9 errors
+7. `farmland -> river`: 5 errors
+8. `storage_tanks -> sparse_residential`: 4 errors
+9. `sparse_residential -> forest`: 4 errors
+10. `parking_lot -> storage_tanks`: 4 errors
+
+## Submission Audit (`outputs/submission.csv`)
+- Rows: `1,100` (`1,101` lines including header `image_id,label`)
+- Nulls / NaNs: `0` in `image_id` and `label`
+- Class distribution range: `96` (`river`) to `103` (`sparse_residential`) per class
+- Pending verification: `test.csv` / `sample_submission.csv` was not present locally, so programmatic `image_id` ordering check against the official test file still needs confirmation from the team.
+
+## Open Items / Next Steps
+- Confirm whether `hybrid_vit` has `oof_preds/hybrid_vit.npy` and `test_preds/hybrid_vit.npy` ready to include in the final ensemble.
+- Run final `src/ensemble.py` verification once `test.csv` is provided.
+- Run `--run-tta` if fold weight files and `apply_dihedral_tta_view` are needed for final TTA predictions.
