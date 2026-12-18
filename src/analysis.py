@@ -82,7 +82,7 @@ def print_per_model_metrics(
     print(f"  Fold Accuracy Mean±Std: {fold_mean:.5f} ± {fold_std:.5f}  |  folds={[round(a, 4) for a in fold_accs]}")
 
     prec, rec, f1, supp = precision_recall_fscore_support(
-        y_true, preds, labels=list(range(EXPECTED_N_CLASSES)), zero_division=0
+        y_true, preds, labels=list(range(EXPECTED_N_CLASSES)), average=None, zero_division=0
     )
     print("\n  Per-Class Metrics:")
     print(f"  {'Idx':>3}  {'Class Name':<20} {'Acc/Rec':>8} {'Prec':>8} {'F1':>8} {'Support':>8}")
@@ -341,7 +341,7 @@ def main() -> None:
     parser.add_argument(
         "--models",
         nargs="+",
-        default=["vgg", "resnet", "multiscale_se", "convnext"],
+        default=["vgg", "resnet", "multiscale_se", "convnext", "hybrid_vit"],
         help="Model names to evaluate from outputs/oof_preds/<model>.npy",
     )
     parser.add_argument("--folds-csv", type=Path, default=DEFAULT_FOLDS_CSV)

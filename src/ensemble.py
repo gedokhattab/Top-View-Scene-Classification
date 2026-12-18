@@ -95,10 +95,16 @@ def fit_simplex_weights(oof_list: List[np.ndarray], y_true: np.ndarray) -> np.nd
     clipped = [np.clip(p.astype(np.float64), eps, 1.0) for p in oof_list]
 
     def loss_fn(w: np.ndarray) -> float:
+        w = np.maximum(w, 0.0)
+        s = float(np.sum(w))
+        if s <= 0.0:
+            return 1e9
+        w = w / s
         blend = np.zeros_like(clipped[0])
         for wi, p in zip(w, clipped):
             blend += wi * p
         blend = np.clip(blend, eps, 1.0)
+        blend = blend / np.sum(blend, axis=1, keepdims=True)
         return float(log_loss(y_true, blend, labels=list(range(EXPECTED_N_CLASSES))))
 
     res = minimize(loss_fn, init_w, method="SLSQP", bounds=bounds, constraints=constraints)
@@ -122,6 +128,96 @@ def evaluate_nested_weighted_oof(
         tr_mask[val_idx] = False
         tr_list = [p[tr_mask] for p in oof_list]
         w = fit_simplex_weights(tr_list, y_true[tr_mask])
+        weights_per_fold.append(w)
+        val_blend = np.zeros((len(val_idx), EXPECTED_N_CLASSES), dtype=np.float32)
+        for wi, p in zip(w, oof_list):
+            val_blend += (wi * p[val_idx]).astype(np.float32)
+        oof_blend[val_idx] = val_blend
+
+    acc = float(accuracy_score(y_true, np.argmax(oof_blend, axis=1)))
+    mean_w = np.mean(weights_per_fold, axis=0)
+    return acc, mean_w / np.sum(mean_w)
+
+
+def fit_accuracy_weights(
+    oof_list: List[np.ndarray],
+    y_true: np.ndarray,
+    n_samples: int = 2500,
+    seed: int = 42,
+) -> np.ndarray:
+    """Find non-negative simplex weights maximizing accuracy (tie-broken by log-loss)."""
+    k = len(oof_list)
+    rng = np.random.default_rng(seed)
+    probs = np.stack([p.astype(np.float64) for p in oof_list], axis=0)  # (K, N, C)
+    eps = 1e-7
+
+    # Candidate weights: uniform, single models, and Dirichlet samples across sharp/flat priors
+    candidates = [np.ones(k, dtype=np.float64) / k]
+    for i in range(k):
+        e = np.zeros(k, dtype=np.float64)
+        e[i] = 1.0
+        candidates.append(e)
+    for alpha in (0.5, 1.0, 2.0, 5.0):
+        candidates.extend(rng.dirichlet(np.full(k, alpha), size=n_samples // 4))
+
+    best_w = candidates[0]
+    best_acc = -1.0
+    best_ll = float("inf")
+    row_idx = np.arange(len(y_true))
+
+    for w in candidates:
+        blend = np.tensordot(w, probs, axes=(0, 0))
+        acc = float(np.mean(np.argmax(blend, axis=1) == y_true))
+        if acc > best_acc or (acc == best_acc):
+            p_true = np.clip(blend[row_idx, y_true], eps, 1.0)
+            ll = float(-np.mean(np.log(p_true)))
+            if acc > best_acc or ll < best_ll:
+                best_acc = acc
+                best_ll = ll
+                best_w = w
+
+    # Local coordinate refinement around best Dirichlet point
+    for step in (0.05, 0.02, 0.01):
+        improved = True
+        while improved:
+            improved = False
+            for i in range(k):
+                for delta in (step, -step):
+                    w_try = best_w.copy()
+                    w_try[i] = max(0.0, w_try[i] + delta)
+                    s = float(np.sum(w_try))
+                    if s <= 0.0:
+                        continue
+                    w_try /= s
+                    blend = np.tensordot(w_try, probs, axes=(0, 0))
+                    acc = float(np.mean(np.argmax(blend, axis=1) == y_true))
+                    if acc >= best_acc:
+                        p_true = np.clip(blend[row_idx, y_true], eps, 1.0)
+                        ll = float(-np.mean(np.log(p_true)))
+                        if acc > best_acc or ll < best_ll - 1e-7:
+                            best_acc = acc
+                            best_ll = ll
+                            best_w = w_try
+                            improved = True
+
+    return best_w / np.sum(best_w)
+
+
+def evaluate_nested_accuracy_oof(
+    oof_list: List[np.ndarray],
+    y_true: np.ndarray,
+    n_splits: int = 5,
+) -> Tuple[float, np.ndarray]:
+    """Nested 5-fold CV for accuracy-optimized simplex weights (zero OOF weight leakage)."""
+    skf = StratifiedKFold(n_splits=n_splits, shuffle=True, random_state=42)
+    oof_blend = np.zeros_like(oof_list[0], dtype=np.float32)
+    weights_per_fold = []
+
+    for fold_i, (_, val_idx) in enumerate(skf.split(np.zeros(len(y_true)), y_true)):
+        tr_mask = np.ones(len(y_true), dtype=bool)
+        tr_mask[val_idx] = False
+        tr_list = [p[tr_mask] for p in oof_list]
+        w = fit_accuracy_weights(tr_list, y_true[tr_mask], seed=42 + fold_i)
         weights_per_fold.append(w)
         val_blend = np.zeros((len(val_idx), EXPECTED_N_CLASSES), dtype=np.float32)
         for wi, p in zip(w, oof_list):
@@ -222,21 +318,32 @@ def run_ensemble(
     opt_oof = np.sum([wi * p for wi, p in zip(opt_w, oof_list)], axis=0).astype(np.float32)
     opt_test = np.sum([wi * p for wi, p in zip(opt_w, test_list)], axis=0).astype(np.float32)
 
+    acc_opt_acc, acc_opt_w = evaluate_nested_accuracy_oof(oof_list, y_true, n_splits=5)
+    acc_opt_oof = np.sum([wi * p for wi, p in zip(acc_opt_w, oof_list)], axis=0).astype(np.float32)
+    acc_opt_test = np.sum([wi * p for wi, p in zip(acc_opt_w, test_list)], axis=0).astype(np.float32)
+
     geom_oof = geometric_mean_probs(oof_list)
     geom_test = geometric_mean_probs(test_list)
     geom_acc = float(accuracy_score(y_true, np.argmax(geom_oof, axis=1)))
 
+    wgeom_oof = geometric_mean_probs(oof_list, weights=acc_opt_w)
+    wgeom_test = geometric_mean_probs(test_list, weights=acc_opt_w)
+    wgeom_acc = float(accuracy_score(y_true, np.argmax(wgeom_oof, axis=1)))
+
     candidates = {
         "best_single": (best_acc, oof_map[best_model], test_map[best_model]),
         "equal_mean": (eq_acc, eq_oof, eq_test),
-        "nested_weighted_mean": (opt_acc, opt_oof, opt_test),
+        "nested_logloss_mean": (opt_acc, opt_oof, opt_test),
+        "nested_acc_mean": (acc_opt_acc, acc_opt_oof, acc_opt_test),
         "geometric_mean": (geom_acc, geom_oof, geom_test),
+        "weighted_geom_mean": (wgeom_acc, wgeom_oof, wgeom_test),
     }
 
     print("\nStrategy comparison vs best single:")
     for name, (acc, _, _) in candidates.items():
         print(f"  {name:<22}: {acc:.5f} (delta={acc - best_acc:+.5f})")
-    print("  Nested simplex weights:", {m: round(float(w), 4) for m, w in zip(common, opt_w)})
+    print("  Nested log-loss weights:", {m: round(float(w), 4) for m, w in zip(common, opt_w)})
+    print("  Nested accuracy weights:", {m: round(float(w), 4) for m, w in zip(common, acc_opt_w)})
 
     best_strat = max(
         [k for k in candidates if k != "best_single"],
@@ -319,7 +426,11 @@ def run_self_test() -> None:
 
 def main() -> None:
     parser = argparse.ArgumentParser(description="Member 6: TTA, Ensemble & Submission")
-    parser.add_argument("--models", nargs="+", default=["vgg", "resnet", "multiscale_se", "convnext"])
+    parser.add_argument(
+        "--models",
+        nargs="+",
+        default=["vgg", "resnet", "multiscale_se", "convnext", "hybrid_vit"],
+    )
     parser.add_argument("--folds-csv", type=Path, default=DEFAULT_FOLDS_CSV)
     parser.add_argument("--test-csv", type=Path, default=DEFAULT_TEST_CSV)
     parser.add_argument("--oof-dir", type=Path, default=DEFAULT_OOF_DIR)
