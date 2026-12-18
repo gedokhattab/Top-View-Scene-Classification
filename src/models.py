@@ -182,11 +182,166 @@ def build_resnet(
 
     return tf.keras.Model(inputs, outputs, name="CustomResNet")
 
+# ============================================================
+# ELJOO - CustomMultiScaleSE
+# ============================================================
+
+def conv_bn_relu(x, filters, kernel_size, strides=1, dilation_rate=1):
+
+    x = layers.Conv2D(
+        filters=filters,
+        kernel_size=kernel_size,
+        strides=strides,
+        dilation_rate=dilation_rate,
+        padding="same",
+        use_bias=False,
+        kernel_initializer="he_normal",
+    )(x)
+
+    x = layers.BatchNormalization()(x)
+    x = layers.ReLU()(x)
+
+    return x
+
+
+def se_block(x, reduction=16):
+
+
+    channels = x.shape[-1]
+
+    s = layers.GlobalAveragePooling2D()(x)
+
+    s = layers.Dense(
+        max(channels // reduction, 1),
+        activation="relu"
+    )(s)
+
+    s = layers.Dense(
+        channels,
+        activation="sigmoid"
+    )(s)
+
+    s = layers.Reshape((1, 1, channels))(s)
+
+    return layers.Multiply()([x, s])
+
+
+def multi_scale_block(x, filters):
+
+    branch = filters // 4
+
+    b1 = conv_bn_relu(x, branch, 1)
+
+    b2 = conv_bn_relu(x, branch, 1)
+    b2 = conv_bn_relu(b2, branch, 3)
+
+    b3 = conv_bn_relu(x, branch, 1)
+    b3 = conv_bn_relu(
+        b3,
+        branch,
+        3,
+        dilation_rate=2
+    )
+
+    b4 = layers.MaxPooling2D(
+        pool_size=3,
+        strides=1,
+        padding="same"
+    )(x)
+
+    b4 = conv_bn_relu(b4, branch, 1)
+
+    # Combine all branches
+    y = layers.Concatenate()([b1, b2, b3, b4])
+
+    # Project concatenated features
+    y = layers.Conv2D(
+        filters=filters,
+        kernel_size=1,
+        padding="same",
+        use_bias=False,
+        kernel_initializer="he_normal"
+    )(y)
+
+    y = layers.BatchNormalization()(y)
+
+    # Channel attention
+    y = se_block(y)
+
+    # Residual shortcut
+    shortcut = x
+
+    if x.shape[-1] != filters:
+        shortcut = layers.Conv2D(
+            filters=filters,
+            kernel_size=1,
+            padding="same",
+            use_bias=False,
+            kernel_initializer="he_normal"
+        )(shortcut)
+
+        shortcut = layers.BatchNormalization()(shortcut)
+
+    # Residual addition
+    y = layers.Add()([y, shortcut])
+
+    return layers.ReLU()(y)
+
+
+def build_multiscale_se(
+    input_shape=(256, 256, 3),
+    num_classes=11,
+    dropout_rate=0.35
+):
+
+    inputs = layers.Input(
+        shape=input_shape,
+        name="image"
+    )
+    x = conv_bn_relu(inputs, 64, 3, strides=2)
+    x = conv_bn_relu(x, 64, 3)
+    stages = [
+        (96, 2),
+        (192, 2),
+        (384, 3),
+        (640, 3),
+    ]
+
+    for filters, num_blocks in stages:
+
+        # Downsampling
+        x = layers.MaxPooling2D(
+            pool_size=2,
+            strides=2,
+            padding="valid"
+        )(x)
+
+        # Multi-scale residual blocks
+        for _ in range(num_blocks):
+            x = multi_scale_block(x, filters)
+
+    x = layers.GlobalAveragePooling2D()(x)
+
+    x = layers.Dropout(dropout_rate)(x)
+
+    outputs = layers.Dense(
+        num_classes,
+        activation="softmax",
+        dtype="float32",
+        name="probs"
+    )(x)
+
+    return tf.keras.Model(
+        inputs=inputs,
+        outputs=outputs,
+        name="CustomMultiScaleSE"
+    )
 
 MODEL_REGISTRY: Dict[str, ModelBuilder] = {
     "smoke": _build_smoke_cnn,
     "vgg": build_vgg,
     "resnet": build_resnet,
+    "multiscale_se": build_multiscale_se,
     "convnext": build_convnext,
     "hybrid_vit": build_hybrid_vit,
 }
