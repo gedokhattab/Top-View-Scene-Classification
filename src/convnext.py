@@ -1,4 +1,4 @@
-"""Member 5's from-scratch ConvNeXt model."""
+"""From-scratch ConvNeXt model."""
 import tensorflow as tf
 from tensorflow.keras import layers
 

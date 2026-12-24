@@ -52,7 +52,7 @@ for name, encoded in bundle.items():
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_bytes(gzip.decompress(base64.b64decode(encoded)))`);
 
-const template = JSON.parse(read("convnext_Kaggle.ipynb"));
+const template = JSON.parse(read("Notebooks/convnext_Kaggle.ipynb"));
 const inputHeading = template.cells.findIndex(
   cell => cell.cell_type === "markdown" && cell.source.join("").trim() === "## Prepare the input data",
 );
@@ -102,5 +102,5 @@ for (const path of sourcePaths) {
   deepStrictEqual(gunzipSync(Buffer.from(restored[path], "base64")), read(path));
 }
 equal(read("outputs/folds.csv").toString().trim().split("\n").length, 11477);
-writeFileSync(new URL("hybrid_vit_Kaggle.ipynb", projectRoot), json + "\n");
+writeFileSync(new URL("Notebooks/hybrid_vit_Kaggle.ipynb", projectRoot), json + "\n");
 console.log("Verified the notebook source bundle and 11,476 locked split rows.");

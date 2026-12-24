@@ -1,7 +1,7 @@
 """Unified 5-fold training, OOF/test .npy saving, resume-by-fold, and Dihedral TTA.
 
-Adheres strictly to Section 4 of PROJECT_PLAYBOOK.md:
-- Imports `get_model` from `src/models.py` (never `tf.keras.applications.*`).
+Adheres strictly:
+- Imports `get_model` from `src/models.py`.
 - Uses locked `outputs/folds.csv` (`StratifiedKFold(5, shuffle=True, random_state=42)`).
 - Supports `mixed_float16` on GPUs while keeping final softmax probabilities in `float32`.
 - Trains with `AdamW` + linear warmup + `CosineDecay` + `CategoricalCrossentropy(label_smoothing)`.

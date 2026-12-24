@@ -1,4 +1,3 @@
-"""Epoch recovery for the local VGG launcher. Each committed directory is complete."""
 import csv
 import json
 import os

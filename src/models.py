@@ -1,4 +1,4 @@
-"""Shared registry of from-scratch tf.keras models (Section 4A of PROJECT_PLAYBOOK.md).
+"""Shared registry of from-scratch tf.keras models.
 
 STRICT RULE:
 - ONLY use `tf.keras.layers` (or custom `tf.keras.layers.Layer` subclasses).
@@ -367,5 +367,4 @@ def get_model(
         dropout_rate=dropout_rate,
     )
     
-  # 3id
 

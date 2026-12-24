@@ -1,4 +1,4 @@
-"""Generate presentation-ready plots for project discussion & report.
+"""Generate presentation-ready plots & report.
 
 Produces inside `outputs/plots/`:
 1. `learning_curves.png`         - Mean +/- std train/val accuracy across 5 folds from CSV logs
