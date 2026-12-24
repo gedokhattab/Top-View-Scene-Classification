@@ -18,10 +18,10 @@ If the professor says *"Show me where in your code you..."*:
 | Implement Mixup in pure TensorFlow | `src/dataset.py` **L173–L196** |
 | Implement 8× Dihedral TTA views | `src/dataset.py` **L118–L134** |
 | Plug any teammate's model into the trainer (`MODEL_REGISTRY`) | `src/models.py` **L340–L368** |
-| Keep final Softmax in `float32` during `mixed_float16` training | `src/models.py` **L50–L55** & `src/train.py` **L54–L72** |
-| Configure `AdamW` + Warmup + `CosineDecay` + Label Smoothing | `src/train.py` **L101–L143** |
-| Run the 5-fold training loop with `ModelCheckpoint` & `EarlyStopping` | `src/train.py` **L542–L665** |
-| Merge partial/resumed folds into `(11476, 11)` OOF & `(1100, 11)` test `.npy` | `src/train.py` **L212–L285** |
+| Keep final Softmax in `float32` during `mixed_float16` training | `src/models.py` **L50–L55** & `src/train.py` **L48–L63** |
+| Configure `AdamW` + Warmup + `CosineDecay` + Label Smoothing | `src/train.py` **L95–L131** |
+| Run the 5-fold training loop with `ModelCheckpoint` & `EarlyStopping` | `src/train.py` **L336–L425** |
+| Merge partial/resumed folds into `(11476, 11)` OOF & `(1100, 11)` test `.npy` | `src/train.py` **L151–L214** |
 
 ---
 
@@ -120,26 +120,26 @@ If the professor says *"Show me where in your code you..."*:
 
 ---
 
-## File 4: `src/train.py` (714 lines)
+## File 4: `src/train.py` (430 lines)
 **Role:** The unified 5-fold training engine that ran all 5 models (`VGG`, `ResNet`, `MultiScaleSE`, `ConvNeXt`, `HybridViT`) and produced every `outputs/oof_preds/*.npy` and `outputs/test_preds/*.npy` file.
 
 ### Block-by-Block Breakdown
 
-#### 1. Reproducibility & GPU Mixed Precision (`L46–L72`)
-- **`L46–L51` (`set_global_seed`):** Seeds Python, NumPy, and TensorFlow RNGs (`seed + fold` per fold so each fold gets distinct augmentation streams while remaining reproducible).
-- **`L54–L72` (`configure_precision`):**
+#### 1. Reproducibility & GPU Mixed Precision (`L40–L63`)
+- **`L40–L45` (`set_global_seed`):** Seeds Python, NumPy, and TensorFlow RNGs (`seed + fold` per fold so each fold gets distinct augmentation streams while remaining reproducible).
+- **`L48–L63` (`configure_precision`):**
   - Enables `set_memory_growth(gpu, True)` so TensorFlow doesn't hoard 100% of VRAM unnecessarily.
   - Activates `mixed_float16` ONLY when `--mixed-precision` is passed **and** a physical GPU is detected; safely falls back to `float32` on CPU (because CPUs emulate `float16` slowly).
 
-#### 2. Optimizer, LR Schedule & Loss (`L75–L143`)
-- **`L101–L143` (`build_optimizer_and_loss`):**
+#### 2. Optimizer, LR Schedule & Loss (`L66–L131`)
+- **`L95–L131` (`build_optimizer_and_loss`):**
   - Computes `total_steps = steps_per_epoch * epochs` and `warmup_steps = steps_per_epoch * warmup_epochs`.
   - **Schedule:** Uses `CosineDecay` with linear warmup from `0.01 × lr` up to peak `lr`, then cosine-decays smoothly down to `min_lr_ratio × lr` (`0.01 × lr`).
-    - *(Note: `L75–L98` `_WarmupCosine` and `L132–L138` `experimental.AdamW` were added by Member 2 strictly for backward compatibility with older native Windows TF 2.10 GPUs; on modern TF/Keras 3 it uses native `CosineDecay(warmup_steps=...)` and `AdamW`.)*
-  - **Optimizer (`L132–L138`):** `AdamW(learning_rate=schedule, weight_decay=weight_decay)` — decoupled weight decay.
-  - **Loss (`L139–L142`):** `CategoricalCrossentropy(from_logits=False, label_smoothing=label_smoothing)` (`0.1` default) because all models output `float32` Softmax probabilities (`from_logits=False`).
+    - *(Note: `L66–L92` `_WarmupCosine` and `L122–L126` `experimental.AdamW` were added by Member 2 strictly for backward compatibility with older native Windows TF 2.10 GPUs; on modern TF/Keras 3 it uses native `CosineDecay(warmup_steps=...)` and `AdamW`.)*
+  - **Optimizer (`L120–L126`):** `AdamW(learning_rate=schedule, weight_decay=weight_decay)` — decoupled weight decay.
+  - **Loss (`L127–L129`):** `CategoricalCrossentropy(from_logits=False, label_smoothing=label_smoothing)` (`0.1` default) because all models output `float32` Softmax probabilities (`from_logits=False`).
 
-#### 3. Strict Probability Contract Validator (`L146–L165`)
+#### 3. Strict Probability Contract Validator (`L134–L148`)
 - **`validate_probs_array(arr, expected_shape, name)`:** Runs before saving any `.npy` file and crashes immediately if:
   - Shape doesn't match `(N, 11)`
   - Dtype isn't `np.float32`
@@ -148,50 +148,47 @@ If the professor says *"Show me where in your code you..."*:
   - Any row doesn't sum to `~1.0` (within `1e-2`)
   - *Why:* Guarantees Member 6's `analysis.py` and `ensemble.py` never receive corrupted or misshaped arrays from any teammate!
 
-#### 4. Dihedral TTA Helpers (`L168–L209`)
-- **`predict_val_tta` & `predict_test_tta`:** Loops `v` over `4` or `8` views via `build_val_dataset(..., tta_view=v)` / `build_test_dataset(..., tta_view=v)`, accumulates probabilities in `float64` (prevents rounding drift), divides by `num_views`, and returns `float32`.
-
-#### 5. Safe Partial-Run & 5-Fold Merging (`L212–L285`)
+#### 4. Safe Partial-Run & 5-Fold Merging (`L151–L214`)
 - **`merge_and_save_predictions`:**
-  - After every completed fold `f`, per-fold validation predictions (`outputs/.fold_cache/<model>_fold<f>_oof.npy`) and test predictions (`outputs/.fold_cache/<model>_fold<f>_test.npy`) are saved atomically (`temp .partial.npy` → `os.replace`, `L666–L669`, so a sudden power loss/Kaggle timeout never corrupts a saved file!).
-  - **`L235–L244` (How OOF is assembled in exact `folds.csv` row order):**
+  - After every completed fold `f`, per-fold validation predictions (`outputs/.fold_cache/<model>_fold<f>_oof.npy`) and test predictions (`outputs/.fold_cache/<model>_fold<f>_test.npy`) are saved atomically (`temp .partial.npy` → `os.replace`, `L414–L417`, so a sudden power loss/Kaggle timeout never corrupts a saved file!).
+  - **`L169–L179` (How OOF is assembled in exact `folds.csv` row order):**
     ```python
-    val_mask = (folds_df["fold"].to_numpy() == f)
-    oof_array[val_mask] = val_preds
+    mask = folds_df["fold"].to_numpy() == f
+    oof_array[mask] = vp
     ```
-    Because `val_df = folds_df[folds_df["fold"] == f]` kept the exact order of rows where `fold == f`, assigning `oof_array[val_mask] = val_preds` drops every fold's predictions back into the **exact original row indices** of `folds.csv`!
-  - **`L253` (How Test predictions are ensembled across folds):** `np.mean(np.stack(test_fold_arrays, axis=0), axis=0)` averages the 5 fold models' predicted probabilities for each of the `1,100` test images.
+    Because `val_df = folds_df[folds_df["fold"] == f]` kept the exact order of rows where `fold == f`, assigning `oof_array[mask] = vp` drops every fold's predictions back into the **exact original row indices** of `folds.csv`!
+  - **`L186` (How Test predictions are ensembled across folds):** `np.mean(np.stack(test_folds, axis=0), axis=0)` averages the 5 fold models' predicted probabilities for each of the `1,100` test images.
   - Prints per-fold validation accuracies, 5-fold `Mean ± Std`, and overall OOF accuracy.
 
-#### 6. Fast End-to-End Verification (`L288–L412`)
+#### 5. Fast End-to-End Verification (`L217–L271`)
 - **`run_smoke_test` (`--smoke-test`):**
   - Runs 1 epoch (2 small batches of real images if present, or synthetic `[0, 1]` tensors if raw data isn't mounted locally) into a separate scratch folder `outputs/_smoke_test` so it **never overwrites real weights or predictions**.
-  - Verifies data shapes, `[0, 1]` pixel bounds, forward pass, backward pass, `ModelCheckpoint`, `CSVLogger`, weight reloading, and `validate_probs_array` in seconds on CPU.
+  - Verifies data shapes, forward/backward pass, `ModelCheckpoint`, `CSVLogger`, weight reloading, and `validate_probs_array` in seconds on CPU.
 
-#### 7. CLI Arguments & Main 5-Fold Loop (`L415–L714`)
-- **`L415–L507` (`parse_args`):** Exposes every knob via CLI (`--model`, `--data-dir`, `--folds-csv`, `--epochs`, `--warmup-epochs`, `--batch-size`, `--lr`, `--weight-decay`, `--label-smoothing`, `--dropout`, `--patience`, `--folds`, `--mixed-precision`, `--mixup`, `--cutmix`, `--no-cache`, `--seed`, `--save-tta`, `--resume`, `--smoke-test`, plus Member 2's `--resume-epochs` and Member 5's `--verbose`/`--final-only`).
-- **`L545–L714` (Per-fold training loop inside `main()`):**
-  1. Checks `--resume` (`L557–L569`): skips any fold whose weights & cached predictions already exist.
-  2. Calls `tf.keras.backend.clear_session()` (`L572`) between folds to **free GPU VRAM** so Fold 1 doesn't OOM from Fold 0's leftover graph!
+#### 6. CLI Arguments & Main 5-Fold Loop (`L274–L426`)
+- **`L274–L302` (`parse_args`):** Exposes every knob via CLI (`--model`, `--data-dir`, `--folds-csv`, `--epochs`, `--warmup-epochs`, `--batch-size`, `--lr`, `--weight-decay`, `--label-smoothing`, `--dropout`, `--patience`, `--folds`, `--mixed-precision`, `--mixup`, `--no-cache`, `--seed`, `--resume`, `--smoke-test`, plus Member 2's `--resume-epochs` and Member 5's `--verbose`/`--final-only`).
+- **`L305–L426` (Per-fold training loop inside `main()`):**
+  1. Checks `--resume` (`L342–L346`): skips any fold whose weights & cached predictions already exist.
+  2. Calls `tf.keras.backend.clear_session()` (`L349`) between folds to **free GPU VRAM** so Fold 1 doesn't OOM from Fold 0's leftover graph!
   3. Splits `folds_df` into `train_df` (`fold != f`, 80%) and `val_df` (`fold == f`, 20%), builds `train_ds` & `val_ds`.
-  4. Instantiates a **brand-new randomly initialized model** (`get_model(...)`, `L598`) so zero knowledge leaks from Fold `f-1` into Fold `f`!
-  5. Compiles with `AdamW + Warmup + CosineDecay + Label-Smoothed CrossEntropy` and fits with 3 callbacks (`L619–L637`):
+  4. Instantiates a **brand-new randomly initialized model** (`get_model(...)`, `L362`) so zero knowledge leaks from Fold `f-1` into Fold `f`!
+  5. Compiles with `AdamW + Warmup + CosineDecay + Label-Smoothed CrossEntropy` and fits with 3 callbacks (`L372–L382`):
      - `ModelCheckpoint` (saves best `val_accuracy` weights only)
      - `EarlyStopping` (stops after `patience` epochs with no `val_accuracy` gain and restores best weights)
      - `CSVLogger` (records every epoch's `accuracy`, `loss`, `val_accuracy`, `val_loss` to `outputs/logs/<model>_fold<f>.csv`)
-  6. Reloads exact best checkpoint weights (`L663–L664`), predicts `val_preds` & `test_preds`, validates both arrays, caches them atomically, runs optional TTA, and calls `merge_and_save_predictions`.
+  6. Reloads exact best checkpoint weights (`L403–L404`), predicts `val_preds` & `test_preds`, validates both arrays, caches them atomically, and calls `merge_and_save_predictions`.
 
 ---
 
 ## 5 Rapid-Fire Code Questions Examiners Love to Ask Member 1
 
-1. **Q: Why did you call `tf.keras.backend.clear_session()` at the start of every fold (`train.py` L572)?**
+1. **Q: Why did you call `tf.keras.backend.clear_session()` at the start of every fold (`train.py` L349)?**
    **A:** To wipe the previous fold's computation graph and weights out of GPU VRAM—otherwise training 5 folds in one script leaks memory and can trigger CUDA Out-of-Memory errors by Fold 3 or 4.
-2. **Q: Why is `shuffle=False` passed to `model.fit()` (`train.py` L658) when we *want* training shuffled?**
-   **A:** Because our `tf.data.Dataset` already calls `.shuffle(buffer_size=len(paths), reshuffle_each_iteration=True)` in `dataset.py` (L273); Keras 3 ignores `fit(shuffle=True)` on `tf.data.Dataset` and emits a warning, so `shuffle=False` keeps logs clean while `tf.data` handles true full-dataset shuffling.
+2. **Q: Why is `shuffle=False` passed to `model.fit()` (`train.py` L399) when we *want* training shuffled?**
+   **A:** Because our `tf.data.Dataset` already calls `.shuffle(buffer_size=len(paths), reshuffle_each_iteration=True)` in `dataset.py` (L231); Keras 3 ignores `fit(shuffle=True)` on `tf.data.Dataset` and emits a warning, so `shuffle=False` keeps logs clean while `tf.data` handles true full-dataset shuffling.
 3. **Q: Why didn't you put `.cache()` *after* `augment_top_view` in `dataset.py`?**
    **A:** If `.cache()` came after augmentation, Epoch 1's random flips/rotations would get frozen in RAM and repeated identically for all 50 epochs—defeating data augmentation! Caching raw decoded `uint8` images *before* augmentation gives both fast RAM loading and fresh random augmentations every epoch.
 4. **Q: Why do you instantiate a fresh `get_model()` inside the fold loop instead of reusing the same model object?**
    **A:** Reusing the model across folds would carry weights trained on Fold 0's training set (which contains Fold 1's validation images!) into Fold 1—causing massive **cross-fold data leakage**. Every fold must start from fresh random weights.
 5. **Q: How do you guarantee `oof_preds/<model>.npy` rows align 1-to-1 with `outputs/folds.csv` across all 5 models?**
-   **A:** Validation datasets never shuffle (`build_val_dataset`) and `merge_and_save_predictions` writes each fold's predictions back via `oof_array[folds_df["fold"] == f] = val_preds` (`train.py` L238–L243), then validates shape `(11476, 11)`, `float32`, finiteness, and row sums `~1.0`.
+   **A:** Validation datasets never shuffle (`build_val_dataset`) and `merge_and_save_predictions` writes each fold's predictions back via `oof_array[mask] = vp` (`train.py` L173–L177), then validates shape `(11476, 11)`, `float32`, finiteness, and row sums `~1.0`.
