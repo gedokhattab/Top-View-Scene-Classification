@@ -324,7 +324,6 @@ def run_smoke_test(args: argparse.Namespace) -> None:
             cache=False,
             augment=True,
             mixup=args.mixup,
-            cutmix=args.cutmix,
             seed=args.seed,
         )
         val_ds = build_val_dataset(
@@ -467,8 +466,6 @@ def parse_args() -> argparse.Namespace:
     )
     parser.add_argument("--mixup", action="store_true", help="Enable batch-level Mixup.")
     parser.add_argument("--mixup-alpha", type=float, default=0.4)
-    parser.add_argument("--cutmix", action="store_true", help="Enable batch-level CutMix.")
-    parser.add_argument("--cutmix-alpha", type=float, default=1.0)
     parser.add_argument(
         "--no-cache",
         action="store_true",
@@ -539,7 +536,7 @@ def main() -> None:
     print(
         f"=== Training model='{model_key}' | folds={args.folds} | epochs={args.epochs} | "
         f"batch_size={args.batch_size} | lr={args.lr} | wd={args.weight_decay} | "
-        f"mixup={args.mixup} | cutmix={args.cutmix} | policy={policy} ==="
+        f"mixup={args.mixup} | policy={policy} ==="
     )
 
     use_cache = not args.no_cache
@@ -584,9 +581,7 @@ def main() -> None:
             color_jitter=not args.no_color_jitter,
             grayscale_prob=args.grayscale_prob,
             mixup=args.mixup,
-            cutmix=args.cutmix,
             mixup_alpha=args.mixup_alpha,
-            cutmix_alpha=args.cutmix_alpha,
             seed=args.seed + fold,
         )
         val_ds = build_val_dataset(

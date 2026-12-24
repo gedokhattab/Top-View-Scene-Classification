@@ -1,6 +1,6 @@
-"""Shared tf.data pipeline, top-view augmentations, Mixup/CutMix, and Dihedral TTA.
+"""Shared tf.data pipeline, top-view augmentations, Mixup, and Dihedral TTA.
 
-Follows all contracts in Section 2 & Section 4 of PROJECT_PLAYBOOK.md:
+Follows all contracts:
 - Native 256x256 RGB resolution normalized to float32 in [0.0, 1.0].
 - Dynamic `Data/` vs `data/` directory resolution for Windows & Linux.
 - Strict `dtype={"image_id": str}` CSV loading.
@@ -188,52 +188,11 @@ def apply_mixup_batch(
     lam = _sample_beta(alpha, shape=[batch_size])
     perm = tf.random.shuffle(tf.range(batch_size))
 
-    lam_x = tf.reshape(lam, [batch_size, 1, 1, 1])
-    lam_y = tf.reshape(lam, [batch_size, 1])
+    lam_images = tf.reshape(lam, [batch_size, 1, 1, 1])
+    lam_labels = tf.reshape(lam, [batch_size, 1])
 
-    mixed_images = lam_x * images + (1.0 - lam_x) * tf.gather(images, perm)
-    mixed_labels = lam_y * labels + (1.0 - lam_y) * tf.gather(labels, perm)
-    return tf.clip_by_value(mixed_images, 0.0, 1.0), mixed_labels
-
-
-def apply_cutmix_batch(
-    images: tf.Tensor,
-    labels: tf.Tensor,
-    alpha: float = 1.0,
-) -> Tuple[tf.Tensor, tf.Tensor]:
-    """Batch-level CutMix on `(B, H, W, 3)` images and `(B, num_classes)` one-hot labels."""
-    shape = tf.shape(images)
-    batch_size, img_h, img_w = shape[0], shape[1], shape[2]
-    perm = tf.random.shuffle(tf.range(batch_size))
-
-    lam = _sample_beta(alpha, shape=[])
-    cut_ratio = tf.sqrt(1.0 - lam)
-    cut_h = tf.cast(tf.cast(img_h, tf.float32) * cut_ratio, tf.int32)
-    cut_w = tf.cast(tf.cast(img_w, tf.float32) * cut_ratio, tf.int32)
-
-    cy = tf.random.uniform([], minval=0, maxval=img_h, dtype=tf.int32)
-    cx = tf.random.uniform([], minval=0, maxval=img_w, dtype=tf.int32)
-
-    y1 = tf.clip_by_value(cy - cut_h // 2, 0, img_h)
-    y2 = tf.clip_by_value(cy + cut_h // 2, 0, img_h)
-    x1 = tf.clip_by_value(cx - cut_w // 2, 0, img_w)
-    x2 = tf.clip_by_value(cx + cut_w // 2, 0, img_w)
-
-    ys = tf.range(img_h)[:, None]
-    xs = tf.range(img_w)[None, :]
-    in_box = tf.logical_and(
-        tf.logical_and(ys >= y1, ys < y2),
-        tf.logical_and(xs >= x1, xs < x2),
-    )
-    # mask == 1 inside cut box, 0 outside -> shape (1, H, W, 1)
-    mask = tf.cast(in_box, tf.float32)[None, :, :, None]
-
-    mixed_images = (1.0 - mask) * images + mask * tf.gather(images, perm)
-    box_area = tf.cast((y2 - y1) * (x2 - x1), tf.float32)
-    total_area = tf.cast(img_h * img_w, tf.float32)
-    lam_exact = 1.0 - (box_area / tf.maximum(total_area, 1.0))
-
-    mixed_labels = lam_exact * labels + (1.0 - lam_exact) * tf.gather(labels, perm)
+    mixed_images = lam_images * images + (1.0 - lam_images) * tf.gather(images, perm)
+    mixed_labels = lam_labels * labels + (1.0 - lam_labels) * tf.gather(labels, perm)
     return tf.clip_by_value(mixed_images, 0.0, 1.0), mixed_labels
 
 
@@ -246,9 +205,7 @@ def build_train_dataset(
     color_jitter: bool = True,
     grayscale_prob: float = 0.10,
     mixup: bool = False,
-    cutmix: bool = False,
     mixup_alpha: float = 0.4,
-    cutmix_alpha: float = 1.0,
     seed: int = 42,
     img_size: Tuple[int, int] = DEFAULT_IMG_SIZE,
     drop_remainder: bool = False,
@@ -285,23 +242,9 @@ def build_train_dataset(
     ds = ds.map(_prep, num_parallel_calls=tf.data.AUTOTUNE)
     ds = ds.batch(batch_size, drop_remainder=drop_remainder)
 
-    if mixup and cutmix:
-        ds = ds.map(
-            lambda x, y: tf.cond(
-                tf.random.uniform([], 0.0, 1.0) < 0.5,
-                lambda: apply_mixup_batch(x, y, alpha=mixup_alpha),
-                lambda: apply_cutmix_batch(x, y, alpha=cutmix_alpha),
-            ),
-            num_parallel_calls=tf.data.AUTOTUNE,
-        )
-    elif mixup:
+    if mixup:
         ds = ds.map(
             lambda x, y: apply_mixup_batch(x, y, alpha=mixup_alpha),
-            num_parallel_calls=tf.data.AUTOTUNE,
-        )
-    elif cutmix:
-        ds = ds.map(
-            lambda x, y: apply_cutmix_batch(x, y, alpha=cutmix_alpha),
             num_parallel_calls=tf.data.AUTOTUNE,
         )
 
